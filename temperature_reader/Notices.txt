@@ -1,0 +1,10 @@
+TemperatureReader includes LibreHardwareMonitorLib 0.9.6.
+Copyright LibreHardwareMonitor and Contributors.
+Partial copyright Michael Möller and Contributors.
+This library is available under the Mozilla Public License 2.0.
+Corresponding source: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6
+License: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LICENSE
+Third-party notices: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/THIRD-PARTY-NOTICES.txt
+The third-party notices cover the embedded PawnIO modules. Their source is available at
+https://github.com/namazso/PawnIO.Modules (v2.2).
+The PawnIO driver is distributed separately by its publisher at https://pawnio.eu/.

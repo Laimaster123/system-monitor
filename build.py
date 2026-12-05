@@ -24,11 +24,27 @@ def main():
     artifact = releases / output_name
     with tempfile.TemporaryDirectory(prefix="monitor-build-") as directory:
         temp = Path(directory)
+        data_files = ["--add-data", f"{source / 'sunset.png'}:.", "--add-data", f"{source / asset}:."]
+        if os_name == "Windows":
+            reader = temp / "temperature_reader"
+            subprocess.run(
+                ["dotnet", "publish", str(source / "temperature_reader/TemperatureReader.csproj"),
+                 "-c", "Release", "-o", str(reader)],
+                check=True,
+            )
+            # Проверяем JSON от того же модуля, который попадёт в .exe.
+            subprocess.run(
+                [sys.executable, "-c",
+                 "import json, subprocess, sys; "
+                 "assert isinstance(json.loads(subprocess.check_output([sys.argv[1]], timeout=20)), list)",
+                 str(reader / "TemperatureReader.exe")],
+                check=True,
+            )
+            data_files.extend(["--add-data", f"{reader}:temperature_reader"])
         subprocess.run(
             [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
              mode, "--name", "SystemMonitor",
-             "--add-data", f"{source / 'sunset.png'}:.",
-             "--add-data", f"{source / asset}:.",
+             *data_files,
              "--distpath", str(temp / "dist"), "--workpath", str(temp / "work"),
              "--specpath", str(temp), str(source / entry)],
             cwd=source, check=True,

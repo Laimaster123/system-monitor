@@ -4,6 +4,7 @@ import platform
 import psutil
 
 from windows_sensors import read_windows_sensors as read_sensors
+from windows_sensors import read_windows_temperatures as read_temperatures
 
 
 name = f"Windows {platform.release()}"

@@ -1,14 +1,15 @@
 from http.client import HTTPConnection, HTTPException
 from math import isfinite
+from os import environ
+from pathlib import Path
 import re
 import json
 import subprocess
 
 
-# Показания Windows и LibreHardwareMonitor
-POWERSHELL = r"""
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+READER = Path(__file__).resolve().parent / "temperature_reader/TemperatureReader.exe"
 
+GPU_COUNTERS = r"""
 $cards = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
     Select-Object -ExpandProperty Name)
 
@@ -42,6 +43,12 @@ if ($hasGpuCounters) {
     }
 }
 
+@{cards = $cards; gpu_load = $gpuLoad;
+  gpu_processes = $processGpu; gpu_counters = $hasGpuCounters} |
+    ConvertTo-Json -Compress -Depth 4
+"""
+
+EXTERNAL_SENSORS = r"""
 $namespace = 'root\LibreHardwareMonitor'
 $hardware = @(Get-CimInstance -Namespace $namespace -ClassName Hardware -ErrorAction SilentlyContinue)
 $sensors = @(Get-CimInstance -Namespace $namespace -ClassName Sensor -Filter "SensorType = 'Temperature'" -ErrorAction SilentlyContinue)
@@ -62,16 +69,14 @@ $temperatures = @(foreach ($device in $hardware) {
     }
 })
 
-@{cards = $cards; gpu_load = $gpuLoad; temperatures = $temperatures;
-  gpu_processes = $processGpu; gpu_counters = $hasGpuCounters} |
-    ConvertTo-Json -Compress -Depth 4
+@{temperatures = $temperatures} | ConvertTo-Json -Compress -Depth 4
 """
 
 
-def read_windows_wmi():
+def read_command(command):
     try:
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL],
+            command,
             capture_output=True,
             encoding="utf-8-sig",
             errors="replace",
@@ -79,12 +84,27 @@ def read_windows_wmi():
             timeout=8,
             check=True,
         )
-        data = json.loads(result.stdout)
-        if isinstance(data, dict):
-            return data
+        return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        pass
-    return {"cards": [], "gpu_load": None, "temperatures": []}
+        return None
+
+
+def read_powershell(script):
+    encoding = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    powershell = Path(environ.get("SystemRoot", r"C:\Windows"))
+    powershell /= "System32/WindowsPowerShell/v1.0/powershell.exe"
+    data = read_command([str(powershell), "-NoProfile", "-NonInteractive", "-Command", encoding + script])
+    return data if isinstance(data, dict) else {}
+
+
+def read_windows_sensors():
+    readings = read_powershell(GPU_COUNTERS)
+    return {
+        "cards": readings.get("cards", []),
+        "gpu_load": readings.get("gpu_load"),
+        "gpu_processes": readings.get("gpu_processes", {}),
+        "gpu_counters": readings.get("gpu_counters", False),
+    }
 
 
 # Локальный веб-интерфейс LibreHardwareMonitor
@@ -139,17 +159,37 @@ def read_local_temperatures():
     return temperatures, "Датчики LibreHardwareMonitor"
 
 
-def read_windows_sensors():
-    readings = read_windows_wmi()
-    local, status = read_local_temperatures()
-    # Объединяем по идентификатору оборудования, а не только по типу ЦП или ГПУ.
-    devices = {row["id"]: row for row in readings["temperatures"]}
-    for row in local:
-        devices[row["id"]] = row
-    readings["temperatures"] = list(devices.values())
-    readings["temperature_status"] = status
-    if devices and not local:
-        readings["temperature_status"] = "Датчики LibreHardwareMonitor (WMI)"
-    if devices and len({row["type"] == "Cpu" for row in devices.values()}) == 1:
-        readings["temperature_status"] += " · часть показаний недоступна"
-    return readings
+def sensor_rows(values):
+    if not isinstance(values, list):
+        return []
+    return [
+        row for row in values
+        if isinstance(row, dict)
+        and all(isinstance(row.get(key), str) for key in ("id", "name", "type"))
+        and (row["type"] == "Cpu" or row["type"].lower().startswith("gpu"))
+        and type(row.get("value")) in (int, float)
+        and isfinite(row["value"])
+    ]
+
+
+def read_windows_temperatures():
+    direct = read_command([str(READER)]) if READER.is_file() else None
+    builtin = sensor_rows(direct)
+    kinds = {row["type"] == "Cpu" for row in builtin}
+    if kinds == {True, False}:
+        return builtin, "Встроенные датчики LibreHardwareMonitor"
+
+    # При отсутствии показаний используем датчики уже запущенного LibreHardwareMonitor.
+    local, _ = read_local_temperatures()
+    available = kinds | {row["type"] == "Cpu" for row in local}
+    legacy = sensor_rows(read_powershell(EXTERNAL_SENSORS).get("temperatures")) if len(available) < 2 else []
+    devices = {row["id"]: row for row in legacy + local}
+    devices.update((row["id"], row) for row in builtin)
+    temperatures = list(devices.values())
+    if not temperatures:
+        return [], "Температуры недоступны. Проверь драйвер PawnIO и доступ к датчикам."
+    if not any(row["type"] == "Cpu" for row in temperatures):
+        return temperatures, "ГПУ найден. Для температуры ЦП может потребоваться PawnIO."
+    if not any(row["type"] != "Cpu" for row in temperatures):
+        return temperatures, "ЦП найден. Драйвер ГПУ не передал температуру."
+    return temperatures, "Датчики LibreHardwareMonitor"

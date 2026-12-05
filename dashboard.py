@@ -181,10 +181,24 @@ def run(backend):
         if readings["gpu_load"] is None:
             gpu_note = "Нет показаний"
         cards["ГПУ"].note.config(text=gpu_note)
+        refresh_details()
+        root.after(3000, start_sensor_reading)
 
+
+    def read_temperatures():
+        temperature_results.put(backend.read_temperatures())
+
+
+    def update_temperatures():
+        if temperature_results.empty():
+            root.after(200, update_temperatures)
+            return
+
+        temperatures, status = temperature_results.get()
+        latest_sensors["temperatures"] = temperatures
         cpu_temps = []
         gpu_temps = []
-        for sensor in readings["temperatures"]:
+        for sensor in temperatures:
             if sensor["type"] == "Cpu":
                 cpu_temps.append(sensor)
             else:
@@ -192,14 +206,19 @@ def run(backend):
 
         update_temperature(cpu_temperature, cpu_temps, "Нет данных")
         update_temperature(gpu_temperature, gpu_temps, "Нет данных")
-        cooling_note.config(text=readings["temperature_status"])
+        cooling_note.config(text=status)
         refresh_details()
-        root.after(2000, start_sensor_reading)
+        root.after(8000, start_temperature_reading)
 
 
     def start_sensor_reading():
         Thread(target=read_sensors, daemon=True).start()
         root.after(100, update_sensors)
+
+
+    def start_temperature_reading():
+        Thread(target=read_temperatures, daemon=True).start()
+        root.after(200, update_temperatures)
 
 
     # Кнопки графика
@@ -322,7 +341,7 @@ def run(backend):
         for sensor in latest_sensors["temperatures"]:
             lines.append(f'{sensor["name"]}   {sensor["value"]:.1f} °C')
         if not latest_sensors["temperatures"]:
-            lines.append("Нет показаний LibreHardwareMonitor")
+            lines.append("Нет доступных показаний")
         detail_text.config(text="\n".join(lines))
 
 
@@ -499,6 +518,7 @@ def run(backend):
     clock_offset = time() - monotonic()
     history = {name: deque(maxlen=150) for name in METRICS if name != "Диск"}
     sensor_results = Queue()
+    temperature_results = Queue()
     latest_sensors = {"cards": [], "temperatures": []}
     details_window = None
     activity_window = None
@@ -514,6 +534,7 @@ def run(backend):
     root.after(1000, update_values)
     if backend.has_sensors:
         start_sensor_reading()
+        start_temperature_reading()
     root.after(33, animate)
     root.after(600, check_updates, root)
     root.mainloop()

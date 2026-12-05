@@ -5,3 +5,5 @@ __pycache__/
 dist/
 build/
 *.spec
+temperature_reader/bin/
+temperature_reader/obj/
