@@ -3,8 +3,8 @@ import csv
 from datetime import datetime
 from os.path import expanduser
 from pathlib import Path
-from queue import Queue
-from threading import Thread
+from queue import Empty, Queue
+from threading import Event, Thread
 from time import monotonic, time
 from tkinter import Canvas, Frame, Label, PhotoImage, TclError, Tk, Toplevel
 from tkinter import filedialog, font, messagebox, ttk
@@ -14,9 +14,9 @@ import psutil
 from chart import HistoryChart, METRICS
 from measurements import read_disks, uptime_text
 from controls import ActionButton, set_pointer
-from process_activity import ActivityWindow
 from updates import check_updates
 from version import VERSION
+from windows_sensors import model_key
 
 
 SIDEBAR = "#261b2b"
@@ -48,6 +48,28 @@ def percent_text(percent):
     if percent is None:
         return "—"
     return f"{percent:g}%"
+
+
+def gpu_temperature_rows(adapters, readings):
+    gpu_sensors = [sensor for sensor in readings if sensor["type"] != "Cpu"]
+    rows = []
+    for name in adapters:
+        for index, sensor in enumerate(gpu_sensors):
+            if model_key(name) == model_key(sensor["name"]):
+                rows.append(temperature_row(name, sensor))
+                gpu_sensors.pop(index)
+                break
+        else:
+            rows.append((name, None))
+    for sensor in gpu_sensors:
+        rows.append(temperature_row(sensor["name"], sensor))
+    return rows
+
+
+def temperature_row(name, sensor):
+    suffixes = {"hotspot": " · горячая точка", "package": " · кристалл", "soc_vr": " · питание SoC"}
+    name += suffixes.get(sensor.get("temperature_kind"), "")
+    return name, sensor["value"]
 
 
 # Карточка компонента
@@ -87,7 +109,7 @@ class MetricCard(Frame):
 
 
 def run(backend):
-    display_delay = 3.5 if backend.has_sensors else 1.1
+    display_delay = 1.1
     # Состояние и история измерений
     def record(name, value, stamp):
         cards[name].update_value(value)
@@ -109,7 +131,7 @@ def run(backend):
     # Локальные диски и история каждого тома
     def update_disks(stamp):
         nonlocal disk_usage, selected_disk
-        disk_usage = read_disks(backend, home_folder)
+        disk_usage = read_disks(backend.disk_paths)
         for name, samples in disk_history.items():
             if name not in disk_usage and samples and samples[-1][1] is not None:
                 samples.append((stamp, None))
@@ -144,7 +166,7 @@ def run(backend):
             card.note.config(text="Нет доступных томов")
             card.update_value(None)
         else:
-            card.name.config(text=f"Диск {selected_disk}" if backend.has_sensors else "Диск")
+            card.name.config(text=f"Диск {selected_disk}")
             card.note.config(text=f"{disk.free / 1024**3:.1f} из {disk.total / 1024**3:.1f} ГиБ свободно")
             card.update_value(disk.percent)
         legend_labels["Диск"].config(text=f"●  {card.name.cget('text')}")
@@ -155,38 +177,63 @@ def run(backend):
         return {**data, "Диск": disks.get(selected_disk, ())}
 
 
-    def update_temperature(label, readings, empty_text):
-        if readings:
-            value = max(sensor["value"] for sensor in readings)
-            label.config(text=f"{value:.1f} °C", fg=temperature_color(value))
-        else:
+    def update_temperature(label, value, empty_text):
+        if value is None:
             label.config(text=empty_text, fg=MUTED)
+        else:
+            label.config(text=f"{value:.1f} °C", fg=temperature_color(value))
+
+
+    def redraw_temperatures():
+        readings = latest_sensors["temperatures"]
+        cpu_value = max((sensor["value"] for sensor in readings if sensor["type"] == "Cpu"), default=None)
+        empty_text = "Нет данных" if latest_sensors["temperature_status"] else "—"
+        update_temperature(cpu_temperature, cpu_value, empty_text)
+        rows = gpu_temperature_rows(latest_sensors["cards"], readings) or [("ГПУ", None)]
+        previous_count = len(gpu_rows)
+        while len(gpu_rows) < len(rows):
+            name_label = Label(thermal_row, bg=CARD, fg=WHITE, font=small_font)
+            value_label = Label(thermal_row, bg=CARD, fg=MUTED, font=heading_font)
+            row = len(gpu_rows) + 1
+            name_label.grid(row=row, column=0, sticky="w")
+            value_label.grid(row=row, column=1, sticky="e")
+            gpu_rows.append((name_label, value_label))
+        while len(gpu_rows) > len(rows):
+            for label in gpu_rows.pop():
+                label.destroy()
+        for (name_label, value_label), (name, value) in zip(gpu_rows, rows):
+            name_label.config(text=name)
+            update_temperature(value_label, value, empty_text)
+        if previous_count != len(rows):
+            root.after_idle(arrange)
 
 
     # Опрос Windows вне потока интерфейса
-    def read_sensors():
-        sensor_results.put(backend.read_sensors())
+    def publish_gpu(adapters, load):
+        gpu_results.put((monotonic(), adapters, load))
 
 
-    def update_sensors():
-        if sensor_results.empty():
-            root.after(100, update_sensors)
+    def update_gpu():
+        root.after(100, update_gpu)
+        try:
+            stamp, adapters, load = gpu_results.get_nowait()
+        except Empty:
             return
 
-        readings = sensor_results.get()
-        record("ГПУ", readings["gpu_load"], monotonic())
-        latest_sensors.update(readings)
-        latest_sensors["gpu_stamp"] = monotonic()
-        gpu_note = "Самый загруженный блок"
-        if readings["gpu_load"] is None:
-            gpu_note = "Нет показаний"
-        cards["ГПУ"].note.config(text=gpu_note)
-        refresh_details()
-        root.after(3000, start_sensor_reading)
+        record("ГПУ", load, stamp)
+        cards["ГПУ"].note.config(text="Нет показаний" if load is None else "Самый загруженный блок")
+        if adapters != latest_sensors["cards"]:
+            latest_sensors["cards"] = adapters
+            redraw_temperatures()
+            refresh_details()
 
 
-    def read_temperatures():
-        temperature_results.put(backend.read_temperatures())
+    def read_temperatures(adapters):
+        try:
+            result = backend.read_temperatures(adapters)
+        except (OSError, RuntimeError, ValueError):
+            result = [], "Не удалось обновить показания датчиков"
+        temperature_results.put(result)
 
 
     def update_temperatures():
@@ -196,28 +243,15 @@ def run(backend):
 
         temperatures, status = temperature_results.get()
         latest_sensors["temperatures"] = temperatures
-        cpu_temps = []
-        gpu_temps = []
-        for sensor in temperatures:
-            if sensor["type"] == "Cpu":
-                cpu_temps.append(sensor)
-            else:
-                gpu_temps.append(sensor)
-
-        update_temperature(cpu_temperature, cpu_temps, "Нет данных")
-        update_temperature(gpu_temperature, gpu_temps, "Нет данных")
+        latest_sensors["temperature_status"] = status
+        redraw_temperatures()
         cooling_note.config(text=status)
         refresh_details()
-        root.after(8000, start_temperature_reading)
-
-
-    def start_sensor_reading():
-        Thread(target=read_sensors, daemon=True).start()
-        root.after(100, update_sensors)
+        root.after(5000, start_temperature_reading)
 
 
     def start_temperature_reading():
-        Thread(target=read_temperatures, daemon=True).start()
+        Thread(target=read_temperatures, args=(latest_sensors["cards"],), daemon=True).start()
         root.after(200, update_temperatures)
 
 
@@ -313,34 +347,20 @@ def run(backend):
             messagebox.showinfo("Экспорт", f"Сохранено измерений: {len(measurements)}")
 
 
-    # Список процессов для выбранного компонента
-    def gpu_snapshot():
-        loads = latest_sensors.get("gpu_processes") if latest_sensors.get("gpu_counters") else None
-        return latest_sensors.get("gpu_stamp"), loads
-
-
-    def open_activity():
-        nonlocal activity_window
-        metric = selected_metric if selected_metric != "Обзор" else "ЦП"
-        if activity_window is None or not activity_window.winfo_exists():
-            activity_window = ActivityWindow(root, metric, backend, gpu_snapshot)
-        else:
-            activity_window.select_metric(metric)
-        activity_window.lift()
-
-
     # Сведения по отдельным датчикам
     def refresh_details():
         if details_window is None or not details_window.winfo_exists():
             return
-        if not backend.has_sensors:
-            detail_text.config(text="ГПУ и температура доступны в режиме Windows.")
-            return
         adapters = ", ".join(latest_sensors["cards"]) or "Нет данных"
         lines = [f"Графические адаптеры\n{adapters}", "", "Температуры"]
-        for sensor in latest_sensors["temperatures"]:
-            lines.append(f'{sensor["name"]}   {sensor["value"]:.1f} °C')
-        if not latest_sensors["temperatures"]:
+        readings = latest_sensors["temperatures"]
+        for sensor in readings:
+            if sensor["type"] == "Cpu":
+                lines.append(f'{sensor["name"]}   {sensor["value"]:.1f} °C')
+        for name, value in gpu_temperature_rows(latest_sensors["cards"], readings):
+            temperature = "Нет данных" if value is None else f"{value:.1f} °C"
+            lines.append(f"{name}   {temperature}")
+        if len(lines) == 3:
             lines.append("Нет доступных показаний")
         detail_text.config(text="\n".join(lines))
 
@@ -369,8 +389,8 @@ def run(backend):
         backdrop.itemconfigure(panel, width=width, height=height)
 
 
-    def arrange(event):
-        width, height = event.width, event.height
+    def arrange(event=None):
+        width, height = backdrop.winfo_width(), backdrop.winfo_height()
         if background is not None:
             backdrop.coords(background_id, width / 2, min(height / 2, height - 460))
 
@@ -385,8 +405,10 @@ def run(backend):
         card_width = (space - 3 * gap) // 4
         for index, name in enumerate(cards):
             position(card_windows[name], left + index * (card_width + gap), 124, card_width, 122)
-        position(cooling_id, left, 257, space, 89)
-        position(graph_id, left, 357, space, height - 357 - margin)
+        cooling_height = max(89, cooling.winfo_reqheight())
+        graph_top = 257 + cooling_height + gap
+        position(cooling_id, left, 257, space, cooling_height)
+        position(graph_id, left, graph_top, space, max(1, height - graph_top - margin))
 
 
     def action(parent, title, function, color=TRACK, foreground=WHITE, anchor="center"):
@@ -424,7 +446,7 @@ def run(backend):
           font=(display_face, 21, "bold"), justify="left").grid(
         row=0, column=0, sticky="w", padx=12, pady=(16, 14))
     metric_buttons = {}
-    chart_metrics = ["ЦП", "ГПУ", "ОЗУ", "Диск"] if backend.has_sensors else ["ЦП", "ОЗУ", "Диск"]
+    chart_metrics = ["ЦП", "ГПУ", "ОЗУ", "Диск"]
     for row, name in enumerate(["Обзор"] + chart_metrics, start=1):
         button = action(nav, name, lambda metric=name: select_metric(metric), anchor="w")
         button.grid(row=row, column=0, sticky="ew", padx=10, pady=(0, 5))
@@ -460,24 +482,21 @@ def run(backend):
         card = MetricCard(backdrop, name, note, heading_font, value_font, small_font)
         cards[name] = card
         card_windows[name] = backdrop.create_window(0, 0, window=card, anchor="nw")
-    if not backend.has_sensors:
-        cards["ГПУ"].note.config(text="Показания в Windows")
-
     cooling = make_panel()
     cooling_id = backdrop.create_window(0, 0, window=cooling, anchor="nw")
     Label(cooling, text="Температуры", bg=CARD, fg=CREAM, font=heading_font).pack(
         anchor="w", padx=12, pady=(5, 0))
     thermal_row = Frame(cooling, bg=CARD)
     thermal_row.pack(fill="x", padx=12, pady=3)
-    Label(thermal_row, text="ЦП", bg=CARD, fg=WHITE, font=small_font).pack(side="left")
     cpu_temperature = Label(thermal_row, text="—", bg=CARD, fg=MUTED, font=heading_font)
-    cpu_temperature.pack(side="left", padx=(7, 22))
-    Label(thermal_row, text="ГПУ", bg=CARD, fg=WHITE, font=small_font).pack(side="left")
-    gpu_temperature = Label(thermal_row, text="—", bg=CARD, fg=MUTED, font=heading_font)
-    gpu_temperature.pack(side="left", padx=7)
-    cooling_note = Label(cooling, text="Ожидание датчиков…" if backend.has_sensors else "Опрос датчиков доступен в Windows",
-                         bg=CARD, fg=MUTED, font=small_font)
-    cooling_note.pack(anchor="w", padx=12)
+    cpu_name = Label(thermal_row, text="ЦП", bg=CARD, fg=WHITE, font=small_font)
+    gpu_rows = []
+    thermal_row.columnconfigure(0, weight=1)
+    cpu_name.grid(row=0, column=0, sticky="w")
+    cpu_temperature.grid(row=0, column=1, sticky="e")
+    cooling_note = Label(cooling, text="Ожидание датчиков…",
+                         anchor="w", bg=CARD, fg=MUTED, font=small_font)
+    cooling_note.pack(fill="x", padx=12, pady=(0, 5))
 
     graph = make_panel()
     graph_id = backdrop.create_window(0, 0, window=graph, anchor="nw")
@@ -496,7 +515,6 @@ def run(backend):
         period_buttons[seconds] = button
     graph_legend = Frame(graph, bg=CARD)
     graph_legend.pack(fill="x", padx=12)
-    action(graph_legend, "Процессы", open_activity, ROSE, SIDEBAR).pack(side="right")
     legend_labels = {}
     for name in chart_metrics:
         label = Label(graph_legend, text=f"●  {name}", bg=CARD, fg=METRICS[name], font=small_font)
@@ -517,11 +535,11 @@ def run(backend):
     boot_time = psutil.boot_time()
     clock_offset = time() - monotonic()
     history = {name: deque(maxlen=150) for name in METRICS if name != "Диск"}
-    sensor_results = Queue()
+    gpu_results = Queue()
+    stopped = Event()
     temperature_results = Queue()
-    latest_sensors = {"cards": [], "temperatures": []}
+    latest_sensors = {"cards": [], "temperatures": [], "temperature_status": ""}
     details_window = None
-    activity_window = None
     detail_text = None
     frozen_time = None
     frozen_history = None
@@ -532,9 +550,13 @@ def run(backend):
 
     psutil.cpu_percent()
     root.after(1000, update_values)
-    if backend.has_sensors:
-        start_sensor_reading()
-        start_temperature_reading()
+    redraw_temperatures()
+    Thread(target=backend.monitor_gpu, args=(publish_gpu, stopped), daemon=True).start()
+    root.after(100, update_gpu)
+    start_temperature_reading()
     root.after(33, animate)
     root.after(600, check_updates, root)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        stopped.set()

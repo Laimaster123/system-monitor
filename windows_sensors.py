@@ -1,52 +1,21 @@
+from csv import reader as csv_reader
 from http.client import HTTPConnection, HTTPException
 from math import isfinite
 from os import environ
 from pathlib import Path
+from time import monotonic
 import re
 import json
 import subprocess
 
-
-READER = Path(__file__).resolve().parent / "temperature_reader/TemperatureReader.exe"
-
-GPU_COUNTERS = r"""
-$cards = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
-    Select-Object -ExpandProperty Name)
-
-$engines = @{}
-$processGpu = @{}
-$hasGpuCounters = $false
-try {
-    $engineRows = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop)
-    $hasGpuCounters = $true
-} catch {
-    $engineRows = @()
+READER_DIR = Path(__file__).resolve().parent / "temperature_reader"
+SYSTEM_DIR = Path(environ.get("SystemRoot", r"C:\Windows")) / "System32"
+GPU_SENSOR_KINDS = {
+    "gpu core": "core", "gpu": "core", "gpu package": "package",
+    "gpu hot spot": "hotspot", "gpu vr soc": "soc_vr",
 }
-$engineRows |
-    ForEach-Object {
-        if ($_.Name -match '^pid_(\d+)_(.+)$') {
-            $processId = $Matches[1]
-            $engine = $Matches[2]
-            $load = [Math]::Min(100, $_.UtilizationPercentage)
-            $engines[$engine] += $load
-            if ($load -gt 0 -and $load -gt $processGpu[$processId]) {
-                $processGpu[$processId] = $load
-            }
-        }
-    }
-
-$gpuLoad = $null
-if ($hasGpuCounters) {
-    $gpuLoad = 0
-    if ($engines.Count -gt 0) {
-        $gpuLoad = [Math]::Min(100, ($engines.Values | Measure-Object -Maximum).Maximum)
-    }
-}
-
-@{cards = $cards; gpu_load = $gpuLoad;
-  gpu_processes = $processGpu; gpu_counters = $hasGpuCounters} |
-    ConvertTo-Json -Compress -Depth 4
-"""
+GPU_TEMPERATURE_PRIORITY = {"core": 4, "package": 3, "hotspot": 2, "soc_vr": 1}
+_next_wmi_probe = 0.0
 
 EXTERNAL_SENSORS = r"""
 $namespace = 'root\LibreHardwareMonitor'
@@ -56,14 +25,34 @@ $sensors = @(Get-CimInstance -Namespace $namespace -ClassName Sensor -Filter "Se
 $temperatures = @(foreach ($device in $hardware) {
     if ($device.HardwareType -eq 'Cpu' -or $device.HardwareType -like 'Gpu*') {
         $readings = @($sensors | Where-Object {
-            $_.Parent -eq $device.Identifier -and $null -ne $_.Value
+            $_.Parent -eq $device.Identifier -and $null -ne $_.Value -and $_.Value -ne 0
         })
+        $temperatureKind = 'cpu'
+        if ($device.HardwareType -like 'Gpu*') {
+            $core = @($readings | Where-Object Name -in @('GPU Core', 'GPU'))
+            $package = @($readings | Where-Object Name -eq 'GPU Package')
+            $hotspot = @($readings | Where-Object Name -eq 'GPU Hot Spot')
+            if ($core.Count -gt 0) {
+                $readings = $core
+                $temperatureKind = 'core'
+            } elseif ($package.Count -gt 0) {
+                $readings = $package
+                $temperatureKind = 'package'
+            } elseif ($hotspot.Count -gt 0) {
+                $readings = $hotspot
+                $temperatureKind = 'hotspot'
+            } else {
+                $readings = @($readings | Where-Object Name -eq 'GPU VR SoC')
+                $temperatureKind = 'soc_vr'
+            }
+        }
         if ($readings.Count -gt 0) {
             @{
                 id = $device.Identifier
                 name = $device.Name
                 type = $device.HardwareType
                 value = ($readings | Measure-Object -Property Value -Maximum).Maximum
+                temperature_kind = $temperatureKind
             }
         }
     }
@@ -73,7 +62,7 @@ $temperatures = @(foreach ($device in $hardware) {
 """
 
 
-def read_command(command):
+def read_output(command, timeout):
     try:
         result = subprocess.run(
             command,
@@ -81,61 +70,106 @@ def read_command(command):
             encoding="utf-8-sig",
             errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
-            timeout=8,
+            timeout=timeout,
             check=True,
         )
-        return json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+        return result.stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def read_command(command, timeout=8):
+    try:
+        return json.loads(read_output(command, timeout))
+    except ValueError:
         return None
 
 
 def read_powershell(script):
     encoding = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-    powershell = Path(environ.get("SystemRoot", r"C:\Windows"))
-    powershell /= "System32/WindowsPowerShell/v1.0/powershell.exe"
-    data = read_command([str(powershell), "-NoProfile", "-NonInteractive", "-Command", encoding + script])
+    powershell = SYSTEM_DIR / "WindowsPowerShell/v1.0/powershell.exe"
+    data = read_command([str(powershell), "-NoProfile", "-NonInteractive", "-Command", encoding + script], timeout=4)
     return data if isinstance(data, dict) else {}
 
 
-def read_windows_sensors():
-    readings = read_powershell(GPU_COUNTERS)
-    return {
-        "cards": readings.get("cards", []),
-        "gpu_load": readings.get("gpu_load"),
-        "gpu_processes": readings.get("gpu_processes", {}),
-        "gpu_counters": readings.get("gpu_counters", False),
-    }
+def read_builtin_temperatures():
+    # В сборке и при запуске Python модуль находится в разных папках.
+    for folder in (READER_DIR, READER_DIR / "bin/Release/net472/publish", READER_DIR / "bin/Release/net472"):
+        reader = folder / "TemperatureReader.exe"
+        if reader.is_file():
+            return sensor_rows(read_command([str(reader)]))
+    return []
+
+
+def read_nvidia_temperatures():
+    program_files = Path(environ.get("ProgramW6432", environ.get("ProgramFiles", r"C:\Program Files")))
+    locations = (SYSTEM_DIR, program_files / "NVIDIA Corporation/NVSMI")
+    for folder in locations:
+        smi = folder / "nvidia-smi.exe"
+        if smi.is_file():
+            output = read_output([str(smi), "--query-gpu=uuid,name,temperature.gpu",
+                                  "--format=csv,noheader,nounits"], timeout=2)
+            break
+    else:
+        return []
+
+    temperatures = []
+    for fields in csv_reader(output.splitlines(), skipinitialspace=True):
+        if len(fields) != 3:
+            continue
+        identifier, name, raw_value = fields
+        try:
+            value = float(raw_value)
+        except ValueError:
+            continue
+        if identifier and name and isfinite(value) and value != 0:
+            temperatures.append({"id": identifier, "name": name, "type": "GpuNvidia",
+                                 "value": value, "temperature_kind": "core"})
+    return temperatures
 
 
 # Локальный веб-интерфейс LibreHardwareMonitor
 METRIC_LINE = re.compile(
     r'lhm_(cpu|gpu\w*)_temperature_celsius\s*\{(.*)\}\s+(\S+)(?:\s+\d+)?'
 )
+METRIC_TAG = re.compile(r'(?:^|[,\s])"?(hardwareName|hardwareId|sensorName)"?\s*=\s*"([^"]+)"')
 
 
 def parse_temperatures(metrics):
     temperatures = {}
+    priorities = {}
     for line in metrics.splitlines():
         match = METRIC_LINE.fullmatch(line.strip())
         if not match:
             continue
         kind, tags, raw_value = match.groups()
-        name = re.search(r'(?:^|[,\s])hardwareName\s*=\s*"([^"]+)"', tags)
-        identifier = re.search(r'(?:^|[,\s])hardwareId\s*=\s*"([^"]+)"', tags)
+        tags = dict(METRIC_TAG.findall(tags))
+        sensor_name = tags.get("sensorName", "").casefold()
+        if kind == "cpu":
+            priority = int(sensor_name in ("cpu package", "core (tctl/tdie)", "core (tdie)"))
+            temperature_kind = "cpu"
+        else:
+            temperature_kind = GPU_SENSOR_KINDS.get(sensor_name)
+            if temperature_kind is None:
+                continue
+            priority = GPU_TEMPERATURE_PRIORITY[temperature_kind]
         try:
             value = float(raw_value)
         except ValueError:
             continue
-        if not isfinite(value):
+        if not isfinite(value) or value == 0:
             continue
-        device_name = name[1] if name else kind.upper()
-        device_id = identifier[1] if identifier else device_name
-        if device_id not in temperatures or value > temperatures[device_id]["value"]:
+        device_name = tags.get("hardwareName", kind.upper())
+        device_id = tags.get("hardwareId", device_name)
+        previous = priorities.get(device_id, -1)
+        if priority > previous or (priority == previous and value > temperatures[device_id]["value"]):
+            priorities[device_id] = priority
             temperatures[device_id] = {
                 "id": device_id,
                 "name": device_name,
                 "type": "Cpu" if kind == "cpu" else kind,
                 "value": value,
+                "temperature_kind": temperature_kind,
             }
     return list(temperatures.values())
 
@@ -166,30 +200,96 @@ def sensor_rows(values):
         row for row in values
         if isinstance(row, dict)
         and all(isinstance(row.get(key), str) for key in ("id", "name", "type"))
-        and (row["type"] == "Cpu" or row["type"].lower().startswith("gpu"))
+        and (row["type"] == "Cpu" or (row["type"].lower().startswith("gpu")
+                                     and row.get("temperature_kind") in GPU_TEMPERATURE_PRIORITY))
         and type(row.get("value")) in (int, float)
         and isfinite(row["value"])
+        and row["value"] != 0
     ]
 
 
-def read_windows_temperatures():
-    direct = read_command([str(READER)]) if READER.is_file() else None
-    builtin = sensor_rows(direct)
-    kinds = {row["type"] == "Cpu" for row in builtin}
-    if kinds == {True, False}:
-        return builtin, "Встроенные датчики LibreHardwareMonitor"
+def read_wmi_temperatures():
+    global _next_wmi_probe
+    if monotonic() < _next_wmi_probe:
+        return []
+    rows = sensor_rows(read_powershell(EXTERNAL_SENSORS).get("temperatures"))
+    if not rows:
+        # Отдельный LibreHardwareMonitor обычно не запущен. Не запускаем WMI при каждом замере.
+        _next_wmi_probe = monotonic() + 30
+    return rows
 
-    # При отсутствии показаний используем датчики уже запущенного LibreHardwareMonitor.
-    local, _ = read_local_temperatures()
-    available = kinds | {row["type"] == "Cpu" for row in local}
-    legacy = sensor_rows(read_powershell(EXTERNAL_SENSORS).get("temperatures")) if len(available) < 2 else []
-    devices = {row["id"]: row for row in legacy + local}
-    devices.update((row["id"], row) for row in builtin)
-    temperatures = list(devices.values())
+
+def model_key(name):
+    return " ".join(name.casefold().replace("(r)", "").replace("(tm)", "").replace("®", "").replace("™", "").split())
+
+
+def missing_readings(adapters, readings):
+    models = [model_key(row["name"]) for row in readings if row["type"] != "Cpu"]
+    if not models or not any(row["type"] == "Cpu" for row in readings):
+        return True
+    for name in adapters:
+        model = model_key(name)
+        if model not in models:
+            return True
+        models.remove(model)
+    return False
+
+
+def merge_readings(devices, readings):
+    for row in readings:
+        previous = devices.get(row["id"])
+        if previous is None:
+            devices[row["id"]] = row
+        else:
+            priority = GPU_TEMPERATURE_PRIORITY.get(row.get("temperature_kind"), 0)
+            old_priority = GPU_TEMPERATURE_PRIORITY.get(previous.get("temperature_kind"), 0)
+            if priority > old_priority:
+                devices[row["id"]] = row
+
+
+def add_nvidia_readings(temperatures, adapters):
+    nvidia_adapters = [model_key(name) for name in adapters if "nvidia" in name.casefold()]
+    core_models = [
+        model_key(row["name"]) for row in temperatures
+        if row["type"].lower() == "gpunvidia" and row.get("temperature_kind") == "core"
+    ]
+    for model in core_models:
+        if model in nvidia_adapters:
+            nvidia_adapters.remove(model)
+    if core_models and not nvidia_adapters:
+        return temperatures, False
+
+    driver_rows = read_nvidia_temperatures()
+    driver_models = [model_key(row["name"]) for row in driver_rows]
+    replace = set()
+    for model in driver_models:
+        if driver_models.count(model) > core_models.count(model):
+            replace.add(model)
+
+    # Один набор замеров на модель, чтобы одна карта не появлялась дважды.
+    result = [
+        row for row in temperatures
+        if row["type"].lower() != "gpunvidia" or model_key(row["name"]) not in replace
+    ]
+    result.extend(row for row in driver_rows if model_key(row["name"]) in replace)
+    return result, bool(replace)
+
+
+def read_windows_temperatures(adapters):
+    devices = {}
+    merge_readings(devices, read_builtin_temperatures())
+    if missing_readings(adapters, devices.values()):
+        local, _ = read_local_temperatures()
+        merge_readings(devices, local)
+    if missing_readings(adapters, devices.values()):
+        merge_readings(devices, read_wmi_temperatures())
+
+    temperatures, used_nvidia = add_nvidia_readings(list(devices.values()), adapters)
     if not temperatures:
-        return [], "Температуры недоступны. Проверь драйвер PawnIO и доступ к датчикам."
+        return [], "Нет показаний. Доступ зависит от датчиков и драйверов."
     if not any(row["type"] == "Cpu" for row in temperatures):
-        return temperatures, "ГПУ найден. Для температуры ЦП может потребоваться PawnIO."
+        return temperatures, "Датчик ЦП недоступен. Проверь доступ к PawnIO."
     if not any(row["type"] != "Cpu" for row in temperatures):
         return temperatures, "ЦП найден. Драйвер ГПУ не передал температуру."
-    return temperatures, "Датчики LibreHardwareMonitor"
+    source = "Датчики LibreHardwareMonitor и NVIDIA" if used_nvidia else "Датчики LibreHardwareMonitor"
+    return temperatures, source

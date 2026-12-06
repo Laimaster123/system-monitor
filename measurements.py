@@ -3,9 +3,9 @@ from time import time
 import psutil
 
 
-def read_disks(backend, home_folder):
+def read_disks(disk_paths):
     try:
-        paths = backend.disk_paths(home_folder)
+        paths = disk_paths()
     except OSError:
         return {}
 

@@ -6,15 +6,10 @@ from tkinter.font import Font
 def set_pointer(window):
     # Tk загружает курсор из файла. На старых сборках остаётся системный.
     folder = Path(__file__).resolve().parent
-    system = window.tk.call("tk", "windowingsystem")
-    filename = {"win32": "sunset_pointer.cur", "aqua": "sunset_pointer.png"}.get(system)
-    if filename is not None:
-        try:
-            window.config(cursor=("@" + (folder / filename).as_posix(),))
-        except TclError:
-            return False
-        return True
-    return False
+    try:
+        window.config(cursor=("@" + (folder / "sunset_pointer.cur").as_posix(),))
+    except TclError:
+        pass
 
 
 # Общая кнопка для боковой панели и действий над графиком.
