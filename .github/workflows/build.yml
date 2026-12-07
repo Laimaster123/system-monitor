@@ -15,30 +15,30 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -r requirements-build.txt
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
-          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
-          if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
-            throw 'Inno Setup checksum mismatch'
-          }
-          $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed: $($install.ExitCode)" }
+      - name: Check hardware query
+        run: python -X utf8 -c "from hardware_names import read_hardware_names; names = read_hardware_names(); assert names['ЦП'] != 'Модель недоступна', names; print(names)"
       - run: python build.py
-      - name: Check Windows installation
+      - name: Check portable Windows package
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem 'dist/SystemMonitor-*-Windows-AMD64-Setup.exe').FullName
-          $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LANG=english' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Monitor installation failed: $($install.ExitCode)" }
-          $app = Join-Path $env:ProgramFiles 'System Monitor\SystemMonitor.exe'
+          $zip = (Get-ChildItem 'dist/SystemMonitor-*-Windows-AMD64.zip').FullName
+          $folder = Join-Path $env:RUNNER_TEMP 'monitor-portable-check'
+          Expand-Archive -LiteralPath $zip -DestinationPath $folder
+          $app = Join-Path $folder 'SystemMonitor\SystemMonitor.exe'
           $manifest = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($app))
           if ($manifest -notmatch 'level="requireAdministrator"') { throw 'Application does not request elevation' }
-          if (!(Test-Path (Join-Path (Split-Path $app) '_internal\sunset.png'))) { throw 'Background is missing' }
+          foreach ($file in @('logo.png', 'sunset.png', 'temperature_reader\TemperatureReader.exe')) {
+            if (!(Test-Path (Join-Path (Split-Path $app) "_internal\$file"))) { throw "Missing $file" }
+          }
+          $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            if ($process.HasExited) { throw "App closed at launch: $($process.ExitCode)" }
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: SystemMonitor-Windows-x64
-          path: dist/SystemMonitor-*-Windows-AMD64-Setup.exe
+          path: dist/SystemMonitor-*-Windows-AMD64.zip
           if-no-files-found: error

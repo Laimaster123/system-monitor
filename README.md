@@ -4,7 +4,7 @@
 
 ## Запуск
 
-В Windows x64 открой `SystemMonitor-…-Setup.exe` и установи монитор. После установки запускай **System Monitor** из меню «Пуск». При обычном запуске Windows запрашивает права администратора. Окно фиксированного размера, а названия компонентов подписаны под процентами. Python уже входит в сборку.
+В Windows x64 распакуй весь архив `SystemMonitor-…-Windows-AMD64.zip` в свою папку на ПК и открой `SystemMonitor.exe`. Папка `_internal` должна лежать рядом с ним. При обычном запуске Windows запрашивает права администратора. Окно фиксированного размера. Под процентами видны обнаруженные модели процессора, видеокарт и системного диска, а для ОЗУ — объём, тип и номера моделей модулей, если их сообщает Windows. Python уже входит в сборку.
 
 Для запуска из папки с исходниками установи Python с Tkinter, выполни в терминале `py -m pip install psutil` и запусти `py windows_main.py`.
 
@@ -15,8 +15,8 @@
 1. В `measurements.py` функция `read_cpu_and_memory()` получает два процента от psutil.
 2. В `dashboard.py` функция `update_values()` раз в секунду получает эти числа и передаёт их в `update_value()`. Та меняет надпись и сохраняет точку для графика.
 3. В `chart.py` значение в процентах превращается в высоту точки, а время замера — в её положение по горизонтали.
-4. `windows_gpu.py` читает счётчик Windows. `windows_sensors.py` получает температуры от модуля датчиков. Эти два файла можно разбирать после главного окна.
+4. `hardware_names.py` один раз считывает модели комплектующих. `windows_gpu.py` читает загрузку ГПУ, а `windows_sensors.py` получает температуры.
 
 ## Сборка
 
-Для пересборки на Windows x64 установи .NET SDK и Inno Setup 6, выполни `py -m pip install -r requirements-build.txt` и `py build.py`. Установщик появится в папке `dist`. При запуске из исходников модуль температур можно собрать отдельно командой `dotnet publish temperature_reader/TemperatureReader.csproj -c Release`.
+Для пересборки на Windows x64 установи .NET SDK, выполни `py -m pip install -r requirements-build.txt` и `py build.py`. Готовый ZIP появится в папке `dist`. При запуске из исходников модуль температур можно собрать отдельно командой `dotnet publish temperature_reader/TemperatureReader.csproj -c Release`.

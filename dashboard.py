@@ -6,6 +6,7 @@ from time import monotonic
 from tkinter import Frame, Label, PhotoImage, TclError, Tk
 
 from chart import METRICS, make_chart, draw_chart
+from hardware_names import read_hardware_names
 from measurements import read_cpu_and_memory, read_disks, system_drive
 from version import VERSION
 from windows_sensors import read_temperatures, temperature_text
@@ -40,20 +41,30 @@ def run():
     window.geometry("940x650")
     window.resizable(False, False)
     window.config(bg=BACKGROUND)
+    assets = Path(__file__).parent
 
     # Фон лежит под обычными виджетами Tkinter.
     try:
-        sunset = PhotoImage(file=str(Path(__file__).with_name("sunset.png")))
+        sunset = PhotoImage(file=str(assets / "sunset.png"))
         Label(window, image=sunset, bg=BACKGROUND, bd=0).place(relx=0.5, rely=0.5, anchor="center")
     except TclError:
         pass
 
-    Label(window, text="СИСТЕМНЫЙ МОНИТОР", bg=PANEL, fg=CREAM,
-          font=("Impact", 25), padx=14, pady=6).pack(anchor="w", padx=30, pady=(24, 28))
+    title = Frame(window, bg=PANEL)
+    title.pack(anchor="w", padx=30, pady=(24, 20))
+    try:
+        logo = PhotoImage(file=str(assets / "logo.png"))
+        window.iconphoto(True, logo)
+        Label(title, image=logo, bg=PANEL, bd=0).pack(side="left", padx=(9, 0), pady=5)
+    except TclError:
+        pass
+    Label(title, text="СИСТЕМНЫЙ МОНИТОР", bg=PANEL, fg=CREAM,
+          font=("Impact", 25), padx=14, pady=6).pack(side="left")
 
     indicators = Frame(window, bg="#67425c")
     indicators.pack(fill="x", padx=30)
     labels = {}
+    models = {}
     for column, name in enumerate(METRICS):
         indicators.columnconfigure(column, weight=1, uniform="indicators")
         card = Frame(indicators, bg=PANEL)
@@ -61,8 +72,12 @@ def run():
         number = Label(card, text="—", bg=PANEL, fg=TEXT, font=("Impact", 25))
         number.pack(anchor="w", padx=12, pady=(6, 0))
         Label(card, text=name, bg=PANEL, fg=ROSE, font=("Segoe UI", 10, "bold")).pack(
-            anchor="w", padx=12, pady=(0, 8))
+            anchor="w", padx=12)
+        model = Label(card, text="Определяю…", bg=PANEL, fg=MUTED, font=("Segoe UI", 9),
+                      justify="left", wraplength=195, anchor="nw")
+        model.pack(fill="x", padx=12, pady=(2, 8))
         labels[name] = number
+        models[name] = model
 
     disk_label = Label(window, bg=PANEL, fg=MUTED, font=("Segoe UI", 10), padx=11, pady=4)
     disk_label.pack(anchor="w", padx=30, pady=(4, 10))
@@ -90,9 +105,23 @@ def run():
     for name in METRICS:
         history[name] = deque(maxlen=65)
     gpu_results = Queue()
+    hardware_results = Queue()
     temperature_results = Queue()
     stopped = Event()
     gpu = None
+
+    # Модели комплектующих читаются один раз и выводятся под процентами.
+    def sample_hardware():
+        hardware_results.put(read_hardware_names())
+
+    def show_hardware():
+        try:
+            names = hardware_results.get_nowait()
+        except Empty:
+            window.after(250, show_hardware)
+            return
+        for name, description in names.items():
+            models[name].config(text=description)
 
     def update_value(name, percent, now):
         history[name].append((now, percent))
@@ -147,8 +176,10 @@ def run():
         window.after(50, animate_chart)
 
     Thread(target=monitor_gpu, args=(gpu_results, stopped), daemon=True).start()
+    Thread(target=sample_hardware, daemon=True).start()
     Thread(target=sample_temperatures, daemon=True).start()
     window.after(1000, update_values)
+    window.after(250, show_hardware)
     window.after(250, update_temperatures)
     window.after(50, animate_chart)
     try:
