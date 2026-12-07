@@ -1,24 +1,31 @@
-from time import time
+from ntpath import splitdrive
+from os import environ
 
 import psutil
 
 
-def read_disks(disk_paths):
-    try:
-        paths = disk_paths()
-    except OSError:
-        return {}
+system_drive = environ.get("SystemDrive", "C:").upper()
 
+
+def read_cpu_and_memory():
+    cpu_percent = psutil.cpu_percent()
+    memory_percent = psutil.virtual_memory().percent
+    return cpu_percent, memory_percent
+
+
+def read_disks():
     disks = {}
-    for name, path in paths.items():
-        try:
-            disks[name] = psutil.disk_usage(path)
-        except OSError:
-            # Съёмный диск могут отключить между поиском томов и замером.
+    for partition in psutil.disk_partitions():
+        drive, tail = splitdrive(partition.mountpoint)
+        if len(drive) != 2 or tail != "\\":
             continue
+        options = partition.opts.split(",")
+        if "fixed" not in options and "removable" not in options:
+            continue
+        try:
+            percent = psutil.disk_usage(partition.mountpoint).percent
+        except OSError:
+            # Диск может исчезнуть между поиском томов и замером.
+            continue
+        disks[drive.upper()] = percent
     return disks
-
-
-def uptime_text(boot_time):
-    minutes = max(0, int((time() - boot_time) / 60))
-    return f"Время работы   {minutes // 60} ч {minutes % 60:02d} мин"

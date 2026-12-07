@@ -1,14 +1,12 @@
 from sys import platform
 
+from dashboard import run
+
 
 def main():
     if platform != "win32":
         raise SystemExit("Системный монитор рассчитан на Windows.")
-
-    import windows_system
-    from dashboard import run
-
-    run(windows_system)
+    run()
 
 
 if __name__ == "__main__":

@@ -1,2 +1,1 @@
-VERSION = "1.0.3"
-REPOSITORY = "Laimaster123/system-monitor"
+VERSION = "1.1.0"

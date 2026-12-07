@@ -1,7 +1,7 @@
 from ctypes import (
     POINTER, Structure, WinDLL, byref, c_double, c_size_t, c_void_p, create_string_buffer, sizeof,
 )
-from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPWSTR, WCHAR
+from ctypes.wintypes import DWORD, HANDLE, LPCWSTR, LPWSTR
 
 
 PDH_MORE_DATA = 0x800007D2
@@ -17,17 +17,6 @@ class CounterItem(Structure):
     _fields_ = [("name", LPWSTR), ("data", CounterValue)]
 
 
-class DisplayDevice(Structure):
-    _fields_ = [
-        ("size", DWORD),
-        ("device_name", WCHAR * 32),
-        ("description", WCHAR * 128),
-        ("state_flags", DWORD),
-        ("device_id", WCHAR * 128),
-        ("device_key", WCHAR * 128),
-    ]
-
-
 pdh = WinDLL("pdh.dll")
 pdh.PdhOpenQueryW.argtypes = (LPCWSTR, c_size_t, POINTER(HANDLE))
 pdh.PdhAddEnglishCounterW.argtypes = (HANDLE, LPCWSTR, c_size_t, POINTER(HANDLE))
@@ -35,24 +24,6 @@ pdh.PdhCollectQueryData.argtypes = (HANDLE,)
 pdh.PdhGetFormattedCounterArrayW.argtypes = (HANDLE, DWORD, POINTER(DWORD), POINTER(DWORD), c_void_p)
 pdh.PdhCloseQuery.argtypes = (HANDLE,)
 pdh.PdhGetFormattedCounterArrayW.restype = DWORD
-
-enum_display_devices = WinDLL("user32.dll").EnumDisplayDevicesW
-enum_display_devices.argtypes = (LPCWSTR, DWORD, POINTER(DisplayDevice), DWORD)
-enum_display_devices.restype = BOOL
-
-
-def display_adapters():
-    cards = {}
-    device = DisplayDevice()
-    device.size = sizeof(device)
-    index = 0
-    while enum_display_devices(None, index, byref(device), 0):
-        if device.device_id and not device.state_flags & 0x8:  # DISPLAY_DEVICE_MIRRORING_DRIVER
-            adapter = device.device_key.rpartition("\\")[0] or device.device_id
-            cards[adapter] = device.description
-        index += 1
-    return list(cards.values())
-
 
 class GpuEngineCounters:
     def __init__(self):
@@ -110,12 +81,9 @@ class GpuEngineCounters:
         return min(100, round(max(engines.values(), default=0), 1))
 
 
-def monitor_gpu(publish, stopped):
-    cards = display_adapters()
+def monitor_gpu(results, stopped):
     with GpuEngineCounters() as counters:
-        # Счётчик скорости рассчитывается по двум замерам одной сессии PDH.
-        if counters.collect() and stopped.wait(0.25):
-            return
-        while not stopped.is_set():
-            publish(cards, counters.read())
-            stopped.wait(1)
+        # Windows вычисляет загрузку по двум замерам одного счётчика.
+        counters.collect()
+        while not stopped.wait(1):
+            results.put(counters.read())

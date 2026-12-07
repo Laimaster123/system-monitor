@@ -34,8 +34,6 @@ def main():
         subprocess.run(
             [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onefile",
              "--name", "SystemMonitor",
-             "--add-data", f"{source / 'sunset.png'}:.",
-             "--add-data", f"{source / 'sunset_pointer.cur'}:.",
              "--add-data", f"{reader}:temperature_reader",
              "--distpath", str(temp / "dist"), "--workpath", str(temp / "work"),
              "--specpath", str(temp), str(source / "windows_main.py")],
