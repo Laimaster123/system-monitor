@@ -15,9 +15,30 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -r requirements-build.txt
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Inno Setup checksum mismatch'
+          }
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed: $($install.ExitCode)" }
       - run: python build.py
+      - name: Check Windows installation
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem 'dist/SystemMonitor-*-Windows-AMD64-Setup.exe').FullName
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LANG=english' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Monitor installation failed: $($install.ExitCode)" }
+          $app = Join-Path $env:ProgramFiles 'System Monitor\SystemMonitor.exe'
+          $manifest = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($app))
+          if ($manifest -notmatch 'level="requireAdministrator"') { throw 'Application does not request elevation' }
+          if (!(Test-Path (Join-Path (Split-Path $app) '_internal\sunset.png'))) { throw 'Background is missing' }
       - uses: actions/upload-artifact@v4
         with:
           name: SystemMonitor-Windows-x64
-          path: dist/SystemMonitor-*-Windows-AMD64.exe
+          path: dist/SystemMonitor-*-Windows-AMD64-Setup.exe
           if-no-files-found: error

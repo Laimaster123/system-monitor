@@ -37,8 +37,8 @@ def run():
 
     window = Tk()
     window.title(f"Системный монитор · {VERSION}")
-    window.geometry("940x690")
-    window.minsize(690, 560)
+    window.geometry("940x650")
+    window.resizable(False, False)
     window.config(bg=BACKGROUND)
 
     # Фон лежит под обычными виджетами Tkinter.
@@ -58,10 +58,10 @@ def run():
         indicators.columnconfigure(column, weight=1, uniform="indicators")
         card = Frame(indicators, bg=PANEL)
         card.grid(row=0, column=column, sticky="nsew", padx=1, pady=1)
-        Label(card, text=name, bg=PANEL, fg=ROSE, font=("Segoe UI", 10, "bold")).pack(
-            anchor="w", padx=12, pady=(8, 0))
         number = Label(card, text="—", bg=PANEL, fg=TEXT, font=("Impact", 25))
-        number.pack(anchor="w", padx=12, pady=(0, 7))
+        number.pack(anchor="w", padx=12, pady=(6, 0))
+        Label(card, text=name, bg=PANEL, fg=ROSE, font=("Segoe UI", 10, "bold")).pack(
+            anchor="w", padx=12, pady=(0, 8))
         labels[name] = number
 
     disk_label = Label(window, bg=PANEL, fg=MUTED, font=("Segoe UI", 10), padx=11, pady=4)

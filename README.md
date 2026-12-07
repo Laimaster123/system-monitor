@@ -4,7 +4,9 @@
 
 ## Запуск
 
-В Windows x64 открой готовый `.exe`. Python уже входит в сборку. Для запуска из папки с исходниками установи Python с Tkinter, выполни в терминале `py -m pip install psutil` и запусти `py windows_main.py`.
+В Windows x64 открой `SystemMonitor-…-Setup.exe` и установи монитор. После установки запускай **System Monitor** из меню «Пуск». При обычном запуске Windows запрашивает права администратора. Окно фиксированного размера, а названия компонентов подписаны под процентами. Python уже входит в сборку.
+
+Для запуска из папки с исходниками установи Python с Tkinter, выполни в терминале `py -m pip install psutil` и запусти `py windows_main.py`.
 
 Температуры читает встроенная LibreHardwareMonitorLib. Для NVIDIA также доступны показания драйвера. Если датчик недоступен, окно показывает «нет данных». Для части датчиков ЦП может потребоваться [PawnIO](https://pawnio.eu/) и разрешение администратора. [Лицензия и исходники библиотеки](temperature_reader/Notices.txt).
 
@@ -17,4 +19,4 @@
 
 ## Сборка
 
-Для пересборки на Windows x64 установи .NET SDK, выполни `py -m pip install -r requirements-build.txt` и `py build.py`. Файл появится в папке `dist`. При запуске из исходников модуль температур можно собрать отдельно командой `dotnet publish temperature_reader/TemperatureReader.csproj -c Release`.
+Для пересборки на Windows x64 установи .NET SDK и Inno Setup 6, выполни `py -m pip install -r requirements-build.txt` и `py build.py`. Установщик появится в папке `dist`. При запуске из исходников модуль температур можно собрать отдельно командой `dotnet publish temperature_reader/TemperatureReader.csproj -c Release`.
