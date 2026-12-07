@@ -21,13 +21,13 @@ jobs:
       - name: Check portable Windows package
         shell: pwsh
         run: |
-          $zip = (Get-ChildItem 'dist/SystemMonitor-*-Windows-AMD64.zip').FullName
+          $zip = (Get-ChildItem 'dist/SystemMonitor-Windows.zip').FullName
           $folder = Join-Path $env:RUNNER_TEMP 'monitor-portable-check'
           Expand-Archive -LiteralPath $zip -DestinationPath $folder
           $app = Join-Path $folder 'SystemMonitor\SystemMonitor.exe'
           $manifest = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($app))
           if ($manifest -notmatch 'level="requireAdministrator"') { throw 'Application does not request elevation' }
-          foreach ($file in @('logo.png', 'sunset.png', 'temperature_reader\TemperatureReader.exe')) {
+          foreach ($file in @('assets\logo.png', 'assets\sunset.png', 'temperature_reader\TemperatureReader.exe')) {
             if (!(Test-Path (Join-Path (Split-Path $app) "_internal\$file"))) { throw "Missing $file" }
           }
           $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -PassThru
@@ -40,5 +40,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SystemMonitor-Windows-x64
-          path: dist/SystemMonitor-*-Windows-AMD64.zip
+          path: dist/SystemMonitor-Windows.zip
           if-no-files-found: error

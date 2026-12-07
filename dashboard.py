@@ -8,7 +8,6 @@ from tkinter import Frame, Label, PhotoImage, TclError, Tk
 from chart import METRICS, make_chart, draw_chart
 from hardware_names import read_hardware_names
 from measurements import read_cpu_and_memory, read_disks, system_drive
-from version import VERSION
 from windows_sensors import read_temperatures, temperature_text
 
 
@@ -37,11 +36,11 @@ def run():
     from windows_gpu import monitor_gpu
 
     window = Tk()
-    window.title(f"Системный монитор · {VERSION}")
+    window.title("Системный монитор")
     window.geometry("940x650")
     window.resizable(False, False)
     window.config(bg=BACKGROUND)
-    assets = Path(__file__).parent
+    assets = Path(__file__).parent / "assets"
 
     # Фон лежит под обычными виджетами Tkinter.
     try:
@@ -92,12 +91,10 @@ def run():
 
     history_frame = Frame(window, bg=PANEL, highlightbackground="#97697d", highlightthickness=1)
     history_frame.pack(fill="both", expand=True, padx=30, pady=(10, 26))
-    Label(history_frame, text="История за 60 секунд", anchor="w", bg=CREAM, fg=PANEL,
-          font=("Segoe UI", 11, "bold"), padx=10, pady=3).pack(fill="x")
     legend = Frame(history_frame, bg=PANEL)
     legend.pack(anchor="w", padx=4, pady=3)
     for name, color in METRICS.items():
-        Label(legend, text=f"● {name}", bg=PANEL, fg=color).pack(side="left", padx=6)
+        Label(legend, text=name, bg=PANEL, fg=color).pack(side="left", padx=6)
     chart = make_chart(history_frame)
     chart.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
@@ -147,7 +144,7 @@ def run():
         parts = []
         for drive, percent in disks.items():
             parts.append(f"{drive}  {percent:.1f} %")
-        disk_label.config(text="Тома  " + "   ·   ".join(parts) if parts else "Тома  ·  нет данных",
+        disk_label.config(text="Тома: " + ", ".join(parts) if parts else "Тома: нет данных",
                           wraplength=window.winfo_width() - 84, justify="left")
         window.after(1000, update_values)
 

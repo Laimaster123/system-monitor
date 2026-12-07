@@ -27,7 +27,7 @@ def draw_grid(event):
     for seconds in (60, 45, 30, 15, 0):
         x = right - seconds / 60 * (right - 42)
         chart.create_line(x, 12, x, bottom, fill="#453a4d", tags="grid")
-        chart.create_text(x, bottom + 12, text=f"{-seconds} с", fill="#c5b5c8", tags="grid")
+        chart.create_text(x, bottom + 12, text=f"{seconds} с", fill="#c5b5c8", tags="grid")
 
 
 def draw_chart(chart, history, now):

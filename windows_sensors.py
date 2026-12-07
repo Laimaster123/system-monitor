@@ -8,9 +8,8 @@ import subprocess
 
 READER_DIR = Path(__file__).resolve().parent / "temperature_reader"
 GPU_LABELS = {
-    "package": " · кристалл",
-    "hotspot": " · горячая точка",
-    "soc_vr": " · питание SoC",
+    "package": " (кристалл)",
+    "hotspot": " (горячая точка)",
 }
 GPU_TYPES = ("GpuNvidia", "GpuAmd", "GpuIntel")
 
@@ -58,7 +57,7 @@ def read_nvidia_temperatures():
             except ValueError:
                 continue
             if isfinite(degrees) and degrees != 0:
-                readings.append((f"ГПУ · {name}", degrees))
+                readings.append((f"ГПУ: {name}", degrees))
         if readings:
             return readings
     return []
@@ -83,9 +82,11 @@ def read_temperatures():
                 cpu = degrees
         elif device_type in GPU_TYPES:
             kind = sensor.get("temperature_kind")
+            if kind == "soc_vr":
+                continue
             suffix = GPU_LABELS.get(kind, "")
             name = sensor.get("name", "Видеокарта")
-            row = (f"ГПУ · {name}{suffix}", degrees)
+            row = (f"ГПУ: {name}{suffix}", degrees)
             if device_type == "GpuNvidia":
                 nvidia_rows.append(row)
                 if kind != "core":

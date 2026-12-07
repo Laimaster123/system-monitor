@@ -78,7 +78,6 @@ internal static class Program
             case "GPU Core": return "core";
             case "GPU Package": return "package";
             case "GPU Hot Spot": return "hotspot";
-            case "GPU VR SoC": return "soc_vr";
             default: return "";
         }
     }
@@ -91,7 +90,6 @@ internal static class Program
             case "core": return 4;
             case "package": return 3;
             case "hotspot": return 2;
-            case "soc_vr": return 1;
             case "cpu": return 0;
             default: return -1;
         }

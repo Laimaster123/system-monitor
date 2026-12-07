@@ -5,17 +5,14 @@ import subprocess
 import sys
 import tempfile
 
-from version import VERSION
-
-
 def main():
-    source = Path(__file__).resolve().parent
+    source = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
     if platform.system() != "Windows" or platform.machine().lower() not in ("amd64", "x86_64"):
         sys.exit("Для сборки нужна Windows x64.")
 
     releases = source / "dist"
     releases.mkdir(exist_ok=True)
-    name = f"SystemMonitor-{VERSION}-Windows-AMD64"
+    name = "SystemMonitor-Windows"
     with tempfile.TemporaryDirectory(prefix="monitor-build-") as directory:
         temp = Path(directory)
         reader = temp / "temperature_reader"
@@ -35,9 +32,8 @@ def main():
         subprocess.run(
             [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
              "--name", "SystemMonitor", "--uac-admin",
-             "--icon", str(source / "logo.ico"),
-             "--add-data", f"{source / 'logo.png'}:.",
-             "--add-data", f"{source / 'sunset.png'}:.",
+             "--icon", str(Path(__file__).with_name("logo.ico")),
+             "--add-data", f"{source / 'assets'}:assets",
              "--add-data", f"{reader}:temperature_reader",
              "--distpath", str(temp / "dist"), "--workpath", str(temp / "work"),
              "--specpath", str(temp), str(source / "windows_main.py")],

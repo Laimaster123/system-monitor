@@ -11,15 +11,11 @@ from windows_sensors import read_output
 HARDWARE_QUERY = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
-$drive = $env:SystemDrive.Substring(0, 1)
-$disk = Get-Partition -DriveLetter $drive | Get-Disk
 @{
     cpu = @(Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name)
     gpu = @(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
     ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity, SMBIOSMemoryType, PartNumber)
-    disk = @($disk | ForEach-Object {
-        if ($_.Model) { $_.Model } else { $_.FriendlyName }
-    })
+    disks = @(Get-CimInstance Win32_DiskDrive | Sort-Object Index | Select-Object -ExpandProperty Model)
 } | ConvertTo-Json -Compress -Depth 3
 """
 
@@ -52,7 +48,7 @@ def memory_label(modules):
             part_numbers.append(part)
     if not capacity:
         capacity = psutil.virtual_memory().total
-    lines = [" · ".join([f"{capacity / 1024**3:.1f} ГиБ"] + unique_names(types))]
+    lines = [" ".join([f"{capacity / 1024**3:.1f} ГиБ"] + unique_names(types))]
     lines.extend(unique_names(part_numbers))
     return "\n".join(lines)
 
@@ -72,5 +68,5 @@ def read_hardware_names():
         "ЦП": "\n".join(unique_names(info.get("cpu", []))) or "Модель недоступна",
         "ГПУ": "\n".join(unique_names(info.get("gpu", []))) or "Модель недоступна",
         "ОЗУ": memory_label(info.get("ram", [])),
-        "Системный диск": "\n".join(unique_names(info.get("disk", []))) or system_drive,
+        "Системный диск": "\n".join(unique_names(info.get("disks", []))) or system_drive,
     }
