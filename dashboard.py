@@ -1,8 +1,9 @@
 from collections import deque
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from time import monotonic
-from tkinter import Frame, Label, LabelFrame, Tk
+from tkinter import Frame, Label, PhotoImage, TclError, Tk
 
 from chart import METRICS, make_chart, draw_chart
 from measurements import read_cpu_and_memory, read_disks, system_drive
@@ -10,10 +11,12 @@ from version import VERSION
 from windows_sensors import read_temperatures, temperature_text
 
 
-BACKGROUND = "#171320"
-PANEL = "#231d2e"
-TEXT = "#f4eaf3"
-MUTED = "#c5b5c8"
+BACKGROUND = "#4a263d"
+PANEL = "#2c2133"
+CREAM = "#ffe1bf"
+ROSE = "#ff94b1"
+TEXT = "#fff4ed"
+MUTED = "#d6bbc9"
 
 
 def load_color(percent):
@@ -34,40 +37,54 @@ def run():
 
     window = Tk()
     window.title(f"Системный монитор · {VERSION}")
-    window.geometry("860x610")
-    window.minsize(650, 500)
+    window.geometry("940x690")
+    window.minsize(690, 560)
     window.config(bg=BACKGROUND)
 
-    indicators = Frame(window, bg=BACKGROUND)
-    indicators.pack(fill="x", padx=16, pady=(15, 0))
+    # Фон лежит под обычными виджетами Tkinter.
+    try:
+        sunset = PhotoImage(file=str(Path(__file__).with_name("sunset.png")))
+        Label(window, image=sunset, bg=BACKGROUND, bd=0).place(relx=0.5, rely=0.5, anchor="center")
+    except TclError:
+        pass
+
+    Label(window, text="СИСТЕМНЫЙ МОНИТОР", bg=PANEL, fg=CREAM,
+          font=("Impact", 25), padx=14, pady=6).pack(anchor="w", padx=30, pady=(24, 28))
+
+    indicators = Frame(window, bg="#67425c")
+    indicators.pack(fill="x", padx=30)
     labels = {}
-    for name in METRICS:
-        card = LabelFrame(indicators, text=name, bg=PANEL, fg=TEXT,
-                          font=("Segoe UI", 11), padx=10, pady=5)
-        card.pack(side="left", fill="both", expand=True, padx=4)
-        number = Label(card, text="—", bg=PANEL, fg=TEXT, font=("Segoe UI", 21, "bold"))
-        number.pack(anchor="w")
+    for column, name in enumerate(METRICS):
+        indicators.columnconfigure(column, weight=1, uniform="indicators")
+        card = Frame(indicators, bg=PANEL)
+        card.grid(row=0, column=column, sticky="nsew", padx=1, pady=1)
+        Label(card, text=name, bg=PANEL, fg=ROSE, font=("Segoe UI", 10, "bold")).pack(
+            anchor="w", padx=12, pady=(8, 0))
+        number = Label(card, text="—", bg=PANEL, fg=TEXT, font=("Impact", 25))
+        number.pack(anchor="w", padx=12, pady=(0, 7))
         labels[name] = number
 
-    disk_label = Label(window, bg=BACKGROUND, fg=MUTED, font=("Segoe UI", 10))
-    disk_label.pack(anchor="w", padx=20, pady=(4, 8))
+    disk_label = Label(window, bg=PANEL, fg=MUTED, font=("Segoe UI", 10), padx=11, pady=4)
+    disk_label.pack(anchor="w", padx=30, pady=(4, 10))
 
-    temperatures = LabelFrame(window, text="Температуры", bg=PANEL, fg=TEXT,
-                              font=("Segoe UI", 11), padx=10, pady=4)
-    temperatures.pack(fill="x", padx=20)
+    temperatures = Frame(window, bg=PANEL, highlightbackground="#97697d", highlightthickness=1)
+    temperatures.pack(fill="x", padx=30)
+    Label(temperatures, text="Температуры", anchor="w", bg=CREAM, fg=PANEL,
+          font=("Segoe UI", 11, "bold"), padx=10, pady=3).pack(fill="x")
     readings_frame = Frame(temperatures, bg=PANEL)
-    readings_frame.pack(fill="x")
+    readings_frame.pack(fill="x", padx=10, pady=4)
     Label(readings_frame, text="Читаю датчики…", bg=PANEL, fg=MUTED).pack(anchor="w")
 
-    history_frame = LabelFrame(window, text="История за 60 секунд", bg=PANEL, fg=TEXT,
-                               font=("Segoe UI", 11), padx=8, pady=5)
-    history_frame.pack(fill="both", expand=True, padx=20, pady=(10, 14))
+    history_frame = Frame(window, bg=PANEL, highlightbackground="#97697d", highlightthickness=1)
+    history_frame.pack(fill="both", expand=True, padx=30, pady=(10, 26))
+    Label(history_frame, text="История за 60 секунд", anchor="w", bg=CREAM, fg=PANEL,
+          font=("Segoe UI", 11, "bold"), padx=10, pady=3).pack(fill="x")
     legend = Frame(history_frame, bg=PANEL)
-    legend.pack(anchor="w")
+    legend.pack(anchor="w", padx=4, pady=3)
     for name, color in METRICS.items():
         Label(legend, text=f"● {name}", bg=PANEL, fg=color).pack(side="left", padx=6)
     chart = make_chart(history_frame)
-    chart.pack(fill="both", expand=True)
+    chart.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
     history = {}
     for name in METRICS:
@@ -102,7 +119,7 @@ def run():
         for drive, percent in disks.items():
             parts.append(f"{drive}  {percent:.1f} %")
         disk_label.config(text="Тома  " + "   ·   ".join(parts) if parts else "Тома  ·  нет данных",
-                          wraplength=window.winfo_width() - 40, justify="left")
+                          wraplength=window.winfo_width() - 84, justify="left")
         window.after(1000, update_values)
 
     # Чтение датчиков работает в фоне, чтобы окно отвечало во время замера.
